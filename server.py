@@ -17,6 +17,16 @@ def get(url):
     req=Request(url,headers={'User-Agent':'NextTram Nottingham personal prototype/0.1','Accept':'text/html,text/csv,application/zip,*/*'})
     with urlopen(req,timeout=25) as r: return r.read()
 
+COMPASS={'N':'North','S':'South','E':'East','W':'West','NE':'North-east','NW':'North-west','SE':'South-east','SW':'South-west'}
+
+def platform_label(code,indicator,bearing):
+    """Readable fallback label; the page replaces it with 'Towards ...' once departures load."""
+    m=re.search(r'\b(N|S|E|W|NE|NW|SE|SW)\s*-\s*bound\b',indicator,re.I)
+    d=(m.group(1) if m else bearing.strip()).upper()
+    if d in COMPASS:return COMPASS[d]+' bound'
+    m=re.search(r'(\d+)$',code)
+    return f'Platform {m.group(1)}' if m else 'Platform'
+
 def parse_stops(raw):
     if raw.startswith(b'PK'):
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
@@ -24,14 +34,14 @@ def parse_stops(raw):
     groups={}
     for r in csv.DictReader(io.StringIO(raw.decode('utf-8-sig'))):
         code=r.get('ATCOCode','').strip()
-        if not re.fullmatch(r'9400ZZNO[A-Z0-9]+',code) or r.get('Status','').lower()=='del': continue
+        if not re.fullmatch(r'9400ZZNO[A-Z0-9]+',code) or r.get('Status','').lower() in ('del','inactive'): continue
         if r.get('StopType') and r['StopType']!='PLT': continue
         try: lat,lon=float(r['Latitude']),float(r['Longitude'])
         except (KeyError,ValueError,TypeError): continue
         name=re.sub(r'\s+Tram Stop$','',r.get('CommonName',''),flags=re.I).strip()
         if not name: continue
         g=groups.setdefault(name,{'name':name,'lat':0.,'lon':0.,'platforms':[]})
-        g['lat']+=lat;g['lon']+=lon;g['platforms'].append({'id':code,'label':r.get('Indicator') or r.get('Bearing') or 'Platform'})
+        g['lat']+=lat;g['lon']+=lon;g['platforms'].append({'id':code,'label':platform_label(code,r.get('Indicator',''),r.get('Bearing',''))})
     for g in groups.values():
         n=len(g['platforms']);g['lat']/=n;g['lon']/=n
     if len(groups)<35: raise ValueError(f'Only {len(groups)} NET stops identified; check NaPTAN CSV format and coverage')

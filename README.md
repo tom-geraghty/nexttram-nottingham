@@ -21,6 +21,8 @@ Find nearby Nottingham tram stops, see the next scheduled trams, and how long yo
 
 The page (`index.html`) loads `data/stops.json`, today's day file, yesterday's (for trams after midnight) and, after 21:00, tomorrow's. If today isn't covered it says "Timetable data ends on DATE. Check NET." instead of showing times. `sw.js` caches the page and each day file it fetches, serves from the cache first and updates in the background, and prefetches the next two days, so after one visit the site opens instantly and works with no signal. Opening `index.html` directly from disk shows a fictional Beeston demo.
 
+The page remembers, in the phone's own storage, the last stop it showed and whether location was used. On the next visit it opens on that stop (Middle Street the first time), then finds the nearest stops automatically if location is allowed or was used last time. Choosing a stop by hand, or refusing location, turns the automatic lookup off until "Use my location" is tapped again.
+
 Walking time is straight-line distance with a 25% route allowance, plus 30% on the time, at the chosen pace, with a two-minute buffer.
 
 ## Build locally

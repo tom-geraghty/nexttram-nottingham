@@ -9,13 +9,15 @@ Python 3.10+, standard library only (plus tzdata where the system has no zone da
 Timetable source, in order of preference:
   TNDS_FILE=path        a TNDS region zip, a folder of TransXChange XML files, or one XML file
   TNDS_USER, TNDS_PASS  log in to the TNDS FTP server and download TNDS_REGION (default EM.zip)
+  neither               interim: bustimes.org's day timetable page for NET (itself built from
+                        TNDS), one request per date, two seconds apart
 Optional: TNDS_MATCH=regex limits which files in the zip are read (by name), to save time.
 Stops: stops.csv beside this file if present, otherwise NaPTAN is downloaded.
 
 The build fails loudly (non-zero exit) if any check in check_build() fails, so a
 broken parse never replaces a working site.
 """
-import csv, ftplib, io, json, os, re, shutil, sys, tempfile, zipfile
+import csv, ftplib, io, json, os, re, shutil, sys, tempfile, time, zipfile
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -29,14 +31,23 @@ DAYS = 21
 NAPTAN = 'https://naptan.api.dft.gov.uk/v1/access-nodes?atcoAreaCodes=940&dataFormat=csv'
 BANK_HOLIDAYS = 'https://www.gov.uk/bank-holidays.json'
 TNDS_HOST, TNDS_DIR = 'ftp.tnds.basemap.co.uk', 'TNDSV2.5'
+BUSTIMES = 'https://bustimes.org'
 NET_PLATFORM = re.compile(r'9400ZZNO[A-Z0-9]+')
 
 # Destinations passengers can see on NET trams. A destination not listed here fails the
 # build, so a parsing mistake cannot invent one. Confirm against the real data and NET.
-KNOWN_DESTINATIONS = {'Hucknall', 'Phoenix Park', 'Toton Lane', 'Clifton South'}
-# Platforms with no regular daytime departures (for example arrival-only platforms at a
-# terminus), excluded from the frequency check, each with the reason.
-FREQUENCY_EXEMPT = {}
+KNOWN_DESTINATIONS = {
+    'Hucknall', 'Phoenix Park', 'Toton Lane', 'Clifton South',  # line ends
+    'Shipstone Street', 'Nottingham Station', 'Wilkinson Street',  # short workings (Wilkinson Street: depot)
+}
+# Line ends. Trams there use either platform, so the frequency check treats each line
+# end's platforms as one; elsewhere it checks every platform on its own.
+TERMINI = {'Hucknall', 'Phoenix Park', 'Toton Lane', 'Clifton South'}
+# The frequency check: on Monday to Saturday, no gap longer than MAX_GAP minutes between
+# CHECK_FROM and CHECK_TO. NET's seasonal timetable runs every 10 minutes from 07:00 to
+# 21:00, but trams are still building up to that frequency until about 07:30 (gaps of up to
+# 18 minutes on Saturdays), so the check starts at 08:00.
+CHECK_FROM, CHECK_TO, MAX_GAP = 8 * 60, 21 * 60, 15
 
 
 class BuildError(Exception):
@@ -413,20 +424,132 @@ def zip_documents(path, match):
                 yield info.filename, data
 
 
+# ---------------------------------------------------------------- bustimes.org (interim)
+
+def bustimes_slugs():
+    """NET's service page names on bustimes.org, found from a city-centre stop's page."""
+    html = get(BUSTIMES + '/stops/9400ZZNOOMS1').decode('utf-8', 'replace')
+    slugs = sorted(set(re.findall(r'href="/services/([a-z0-9-]+)"', html)))
+    if not slugs:
+        raise BuildError('No NET service found on bustimes.org')
+    return slugs
+
+
+def parse_bustimes_cell(td, day):
+    """(minutes, passengers can board) for one timetable cell, or None if empty.
+
+    Footnote marks are <abbr> elements: "set down only" means no boarding there;
+    "pick up only" still allows boarding. Any other mark fails the build.
+    """
+    boarding = True
+    for abbr in td.find_all('abbr'):
+        meaning = abbr.get('title', '').strip().lower()
+        if meaning == 'set down only':
+            boarding = False
+        elif meaning != 'pick up only':
+            raise BuildError(f'{day}: unknown timetable mark {abbr.get_text(strip=True)!r} ({meaning!r})')
+        abbr.extract()
+    value = td.get_text('', strip=True)
+    if not value:
+        return None
+    m = re.fullmatch(r'(\d\d):(\d\d)(⁺¹)?', value)
+    if not m:
+        raise BuildError(f'{day}: unexpected timetable cell {value!r}')
+    return int(m.group(1)) * 60 + int(m.group(2)) + (1440 if m.group(3) else 0), boarding
+
+
+def parse_bustimes_grid(html, day, names):
+    """{platform: {(minutes, destination)}} from a bustimes.org service timetable page.
+
+    Each table is one direction: a row per platform, a column per tram. Times marked
+    with a superscript 1 are after midnight. A tram that starts before 03:00 without
+    that mark belongs to the previous day, whose page lists it with the mark, so it is
+    skipped here. A tram's last call is its destination and is not a departure.
+    """
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html, 'html.parser')
+    select = soup.find('select', attrs={'name': 'date'})
+    chosen = select.find('option', selected=True) if select else None
+    if chosen is None or chosen.get('value') != day.isoformat():
+        raise BuildError(f'bustimes.org did not return the timetable for {day}')
+    tables = soup.find_all('table', class_='timetable')
+    if not tables:
+        raise BuildError(f'No timetable tables on bustimes.org for {day}')
+    out = {}
+    for table in tables:
+        rows = []
+        for tr in table.find_all('tr'):
+            th = tr.find('th')
+            link = th.find('a', href=True) if th else None
+            m = re.search(r'/stops/(9400ZZNO[A-Z0-9]+)', link['href']) if link else None
+            if not m:
+                raise BuildError(f'{day}: unexpected timetable row {tr.get_text(" ", strip=True)[:60]!r}')
+            rows.append((m.group(1), tr.find_all('td')))
+        widths = {len(cells) for _, cells in rows}
+        if len(widths) != 1:
+            raise BuildError(f'{day}: timetable rows have different lengths {sorted(widths)}')
+        for col in range(widths.pop()):
+            calls = []
+            for code, cells in rows:
+                cell = parse_bustimes_cell(cells[col], day)
+                if cell:
+                    calls.append((cell[0], code, cell[1]))
+            if len(calls) < 2 or calls[0][0] < 180:
+                continue
+            if any(b[0] < a[0] for a, b in zip(calls, calls[1:])):
+                raise BuildError(f'{day}: times go backwards along a tram\'s route at {calls[0][1]} {hhmm(calls[0][0])}')
+            destination = names.get(calls[-1][1], calls[-1][1])
+            for t, code, boarding in calls[:-1]:
+                if boarding:
+                    out.setdefault(code, set()).add((t, destination))
+    return out
+
+
+def bustimes_departures(days, names):
+    """{date: {platform: [(minutes, destination)]}} for each date, one page per service per date."""
+    slugs = bustimes_slugs()
+    out = {}
+    for day in sorted(days):
+        merged = {}
+        for slug in slugs:
+            time.sleep(2)
+            html = get(f'{BUSTIMES}/services/{slug}?date={day.isoformat()}').decode('utf-8', 'replace')
+            for code, deps in parse_bustimes_grid(html, day, names).items():
+                merged.setdefault(code, set()).update(deps)
+        out[day] = {p: sorted(v) for p, v in merged.items()}
+    print(f'Read {len(days)} days of NET timetable from bustimes.org ({", ".join(slugs)})')
+    return out
+
+
 # ---------------------------------------------------------------- build
 
 def hhmm(minutes):
     return f'{minutes // 60:02d}:{minutes % 60:02d}'
 
 
-def day_file(day, services, holidays, special, platform_ids):
-    """The JSON for one service date, with special days applied."""
+def effective_date(day, special):
+    """The date whose timetable to use for this day, or None for no trams, and its notice."""
     use, notice = special.get(day.isoformat(), (day.isoformat(), None))
-    deps = {} if use is None else departures_on(date.fromisoformat(use), services, holidays)
+    return (None if use is None else date.fromisoformat(use)), notice
+
+
+def day_file(day, departures_for, special, platform_ids):
+    """The JSON for one service date, with special days applied."""
+    use, notice = effective_date(day, special)
+    deps = {} if use is None else departures_for(use)
     destinations = sorted({d for v in deps.values() for _, d in v})
     index = {d: i for i, d in enumerate(destinations)}
     return {'date': day.isoformat(), 'notice': notice, 'destinations': destinations,
             'platforms': {p: [[hhmm(m), index[d]] for m, d in deps[p]] for p in sorted(deps) if p in platform_ids}}
+
+
+def frequency_groups(stops):
+    """(label, platform ids) pairs for the frequency check: one per line end, else one per platform."""
+    groups = []
+    for s in stops:
+        ids = sorted(p['id'] for p in s['platforms'])
+        groups += [(s['name'], ids)] if s['name'] in TERMINI else [(i, [i]) for i in ids]
+    return groups
 
 
 def check_build(stops, files, special):
@@ -445,18 +568,19 @@ def check_build(stops, files, special):
         unknown = set(f['destinations']) - KNOWN_DESTINATIONS
         if unknown:
             problems.append(f'{f["date"]}: unexpected destinations {sorted(unknown)}')
-        if day.weekday() == 6 or (rule and rule[0] is None):
+        if day.weekday() == 6 or rule:  # Sundays, and special days (no trams, or another day's times)
             continue
-        for p in sorted(platform_ids - set(FREQUENCY_EXEMPT)):
-            times = [int(t[:2]) * 60 + int(t[3:]) for t, _ in f['platforms'].get(p, [])]
-            day_times = sorted(t for t in times if 7 * 60 <= t <= 21 * 60)
+        span = f'{hhmm(CHECK_FROM)}-{hhmm(CHECK_TO)}'
+        for label, ids in frequency_groups(stops):
+            times = [int(t[:2]) * 60 + int(t[3:]) for p in ids for t, _ in f['platforms'].get(p, [])]
+            day_times = sorted(t for t in times if CHECK_FROM <= t <= CHECK_TO)
             if not day_times:
-                problems.append(f'{f["date"]} {p}: no departures 07:00-21:00')
+                problems.append(f'{f["date"]} {label}: no departures {span}')
                 continue
-            points = [7 * 60] + day_times + [21 * 60]
-            gap = max(b - a for a, b in zip(points, points[1:]))
-            if gap > 15:
-                problems.append(f'{f["date"]} {p}: gap of {gap} min between 07:00 and 21:00')
+            points = [CHECK_FROM] + day_times + [CHECK_TO]
+            gap, at = max((b - a, a) for a, b in zip(points, points[1:]))
+            if gap > MAX_GAP:
+                problems.append(f'{f["date"]} {label}: gap of {gap} min from {hhmm(at)} ({span})')
     if problems:
         shown = problems[:40] + ([f'... and {len(problems) - 40} more'] if len(problems) > 40 else [])
         raise BuildError('Build checks failed:\n  ' + '\n  '.join(shown))
@@ -468,18 +592,28 @@ def build(today=None, out=OUT):
     stops = parse_stops(csv_file.read_bytes() if csv_file.exists() else get(NAPTAN))
     platform_ids = {p['id'] for s in stops for p in s['platforms']}
     special = load_special_days()
-    holidays = bank_holiday_sets(json.loads(get(BANK_HOLIDAYS)), range(today.year - 1, today.year + 3))
-    services, sources = [], []
-    for name, data in tnds_documents():
-        found = parse_txc(data, name)
-        if found:
-            services += found
-            sources.append(name)
-    if not services:
-        raise BuildError('No NET services found in the timetable data')
-    print(f'Read {len(services)} NET service versions from {len(sources)} files: {", ".join(sources[:10])}')
     # Yesterday too: just after midnight the page reads it for trams still running from the day before.
-    files = [day_file(today + timedelta(days=i), services, holidays, special, platform_ids) for i in range(-1, DAYS)]
+    days = [today + timedelta(days=i) for i in range(-1, DAYS)]
+    if os.environ.get('TNDS_FILE') or os.environ.get('TNDS_USER'):
+        source = 'Traveline National Dataset'
+        holidays = bank_holiday_sets(json.loads(get(BANK_HOLIDAYS)), range(today.year - 1, today.year + 3))
+        services, sources = [], []
+        for name, data in tnds_documents():
+            found = parse_txc(data, name)
+            if found:
+                services += found
+                sources.append(name)
+        if not services:
+            raise BuildError('No NET services found in the timetable data')
+        print(f'Read {len(services)} NET service versions from {len(sources)} files: {", ".join(sources[:10])}')
+        departures_for = lambda d: departures_on(d, services, holidays)
+    else:
+        source = 'bustimes.org (Traveline National Dataset)'
+        names = {p['id']: s['name'] for s in stops for p in s['platforms']}
+        needed = {u for u in (effective_date(d, special)[0] for d in days) if u is not None}
+        timetable = bustimes_departures(needed, names)
+        departures_for = timetable.__getitem__
+    files = [day_file(d, departures_for, special, platform_ids) for d in days]
     check_build(stops, files, special)
 
     if out.exists():
@@ -490,8 +624,14 @@ def build(today=None, out=OUT):
     for f in files:
         write(f'data/departures/{f["date"]}.json', f)
     built = datetime.now(timezone.utc).isoformat(timespec='seconds')
-    write('data/meta.json', {'built_at': built, 'tnds': TNDS_INFO, 'first': files[0]['date'], 'last': files[-1]['date']})
-    shutil.copy(ROOT / 'index.html', out / 'index.html')
+    write('data/meta.json', {'built_at': built, 'source': source, 'tnds': TNDS_INFO, 'first': files[0]['date'], 'last': files[-1]['date']})
+    page = (ROOT / 'index.html').read_text()
+    if source.startswith('bustimes.org'):
+        credit = '>Timetable: Traveline National Dataset</a>'
+        if page.count(credit) != 1:
+            raise BuildError('Could not find the timetable credit in index.html to add bustimes.org')
+        page = page.replace(credit, credit + ', via <a href="https://bustimes.org/" target="_blank" rel="noopener">bustimes.org</a>')
+    (out / 'index.html').write_text(page)
     (out / 'sw.js').write_text((ROOT / 'sw.js').read_text().replace("'nexttram-__VERSION__'", f"'nexttram-{built}'"))
     print(f'Wrote {len(stops)} stops, {len(platform_ids)} platforms, {len(files)} days from {files[0]["date"]} to {files[-1]["date"]}')
 

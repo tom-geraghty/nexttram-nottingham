@@ -124,7 +124,7 @@ class DayFileTests(unittest.TestCase):
         self.special = build.load_special_days(self.tmp / 'special.json')
 
     def file(self, day):
-        return build.day_file(date.fromisoformat(day), self.services, HOLIDAYS, self.special, {A, B})
+        return build.day_file(date.fromisoformat(day), lambda d: build.departures_on(d, self.services, HOLIDAYS), self.special, {A, B})
 
     def test_shape_and_after_midnight_times(self):
         f = self.file('2026-12-21')
@@ -157,6 +157,17 @@ class CheckTests(unittest.TestCase):
         bad['platforms'][first] = [t for t in bad['platforms'][first] if not '12:00' <= t[0] <= '12:30']
         with self.assertRaisesRegex(build.BuildError, 'gap of 50 min'):
             build.check_build(self.stops, [bad], {})
+
+    def test_line_end_platforms_count_together(self):
+        stops = self.stops + [{'name': 'Hucknall', 'lat': 0, 'lon': 0, 'platforms': [{'id': '9400ZZNOHKL1'}, {'id': '9400ZZNOHKL2'}]}]
+        times = [build.hhmm(t) for t in range(6 * 60, 23 * 60, 10)]
+        day = json.loads(json.dumps(self.good))
+        day['platforms']['9400ZZNOHKL1'] = [[t, 0] for t in times[0::2]]
+        day['platforms']['9400ZZNOHKL2'] = [[t, 0] for t in times[1::2]]
+        build.check_build(stops, [day], {})
+        day['platforms']['9400ZZNOHKL2'] = []
+        with self.assertRaisesRegex(build.BuildError, 'Hucknall: gap of 20 min'):
+            build.check_build(stops, [day], {})
 
     def test_unknown_destination_fails(self):
         bad = {**self.good, 'destinations': ['Atlantis']}

@@ -1,7 +1,7 @@
 """NextTram personal-test prototype. Python 3.10+, beautifulsoup4, tzdata."""
 import csv, io, json, os, re, threading, time, zipfile
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from urllib.request import Request, urlopen
 from urllib.parse import urlencode, urlsplit
@@ -11,6 +11,11 @@ ROOT=Path(__file__).resolve().parent
 UK=ZoneInfo('Europe/London')
 NAPTAN='https://naptan.api.dft.gov.uk/v1/access-nodes?atcoAreaCodes=940&dataFormat=csv'
 BUS='https://bustimes.org/stops/'
+# NET's Christmas 2026 arrangements (support.thetram.net seasonal timetable article).
+# The upstream timetable data has no trams on Boxing Day and mixes Sunday and weekday
+# times on 28 Dec, so these dates are served from a Sunday in the same seasonal timetable.
+# None = no trams. Update this table each year.
+SPECIAL_DAYS={'2026-12-25':None,'2026-12-26':'2026-12-27','2026-12-28':'2026-12-27','2027-01-01':'2027-01-03'}
 LOCK=threading.Lock(); CACHE={}; LAST=0
 
 def get(url):
@@ -76,16 +81,26 @@ def parse_departures(html, now):
     if not found:raise ValueError('Upstream scheduled departures table not found')
     return sorted(out,key=lambda x:x['at'])
 
-def departures(code):
+def departures(code,now=None):
     global LAST
     with LOCK:
-        now=datetime.now(UK); cached=CACHE.get(code)
+        now=now or datetime.now(UK); cached=CACHE.get(code)
         if cached and time.monotonic()-cached[0]<90:return cached[1]
+        day=now.date().isoformat(); notice=None; shift=timedelta(0); when=now
+        if day in SPECIAL_DAYS:
+            sub=SPECIAL_DAYS[day]
+            if sub is None:
+                result={'departures':[],'notice':'No trams run on Christmas Day.','source':'NET published arrangements','fetched_at':now.isoformat()}
+                CACHE[code]=(time.monotonic(),result);return result
+            when=datetime.combine(date.fromisoformat(sub),now.timetz()); shift=now.date()-when.date()
+            notice='Bank holiday: NET runs a Sunday service today.'
         time.sleep(max(0,2-(time.monotonic()-LAST)))
-        query=urlencode({'date':now.date().isoformat(),'time':now.strftime('%H:%M')})
+        query=urlencode({'date':when.date().isoformat(),'time':when.strftime('%H:%M')})
         try:raw=get(BUS+code+'?'+query)
         finally:LAST=time.monotonic()
-        result={'departures':parse_departures(raw,now),'source':'bustimes.org scheduled column','fetched_at':now.isoformat()}
+        deps=[{**x,'at':(datetime.fromisoformat(x['at'])+shift).isoformat()} for x in parse_departures(raw,when)]
+        result={'departures':deps,'source':'bustimes.org scheduled column','fetched_at':now.isoformat()}
+        if notice:result['notice']=notice
         CACHE[code]=(time.monotonic(),result);return result
 class Handler(BaseHTTPRequestHandler):
     def send_json(self,status,obj):

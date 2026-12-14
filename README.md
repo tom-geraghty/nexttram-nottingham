@@ -2,7 +2,7 @@
 
 Find nearby Nottingham tram stops, see the next scheduled trams, and how long you have to walk there. A static site: the timetable is turned into small JSON files at build time, and the page works out the next trams itself from the phone's clock. Nothing about your location or the stops you look at leaves your phone.
 
-> **Status (14 Dec 2026): until there's a TNDS login, the build reads NET's timetable from bustimes.org, once per build.** bustimes.org publishes the same TNDS data, one page per day for the whole line (about 18 pages a build, two seconds apart). Once `TNDS_USER` and `TNDS_PASS` are set on Render, the build reads TNDS directly instead; that reader is tested only on made-up files so far (see "Checking it against reality"). The site at nexttram-nottingham.onrender.com is still the older Python web service (`server.py`, on the `main` branch).
+> **Status (14 Dec 2026): until there's a TNDS login, the build reads NET's timetable from bustimes.org, once per build.** bustimes.org publishes the same TNDS data, one page per day for the whole line (about 18 pages a build, two seconds apart). Once `TNDS_USER` and `TNDS_PASS` are set on Render, the build reads TNDS directly instead; that reader is tested only on made-up files so far (see "Checking it against reality"). Live at https://nexttram-static.onrender.com (Render static site `nexttram-static`). The older Python web service (`nexttram-nottingham`) is suspended on Render.
 
 ## How it works
 
@@ -42,8 +42,8 @@ cd public && python -m http.server 8000     # then open http://localhost:8000
 
 What Tom needs to do:
 
-1. Check the new static site on a phone, then remove the old web service in the Render dashboard.
-2. Add the static site's deploy hook URL as the `RENDER_DEPLOY_HOOK` secret in GitHub. The daily rebuild only runs once the workflow is on `main`.
+1. In the Render dashboard, switch `nexttram-static` to build from `main` (it was created from the `claude/static-site` branch), and delete the suspended `nexttram-nottingham` web service once you're happy.
+2. Add the static site's deploy hook URL as the `RENDER_DEPLOY_HOOK` secret in GitHub, so the daily rebuild runs.
 3. Later: register for a TNDS account with Traveline, and set `TNDS_USER` and `TNDS_PASS` in the static site's environment.
 
 ## Checking it against reality
@@ -71,6 +71,6 @@ bustimes.org's NET data (from TNDS, dated 11 Dec 2026) matched NET's seasonal ti
 
 ## The old web service
 
-`server.py` is the earlier version (scraping bustimes.org's stop pages for departures), kept until the static site replaces it. It shares the stop parsing and special days with `build.py`, but it only works with the page on the `main` branch: the page on this branch reads static files the server doesn't serve. Once the static site is live, `server.py` can be removed; `beautifulsoup4` stays while the build reads bustimes.org.
+`server.py` is the earlier version (scraping bustimes.org's stop pages for departures). It shares the stop parsing and special days with `build.py`, but it no longer works with `index.html`, which now reads static files the server doesn't serve; its Render service is suspended. Once the static site is live, `server.py` can be removed; `beautifulsoup4` stays while the build reads bustimes.org.
 
 Sources: [bustimes.org](https://bustimes.org/) (interim timetable source); [NaPTAN](https://naptan.api.dft.gov.uk/swagger/index.html) (Open Government Licence v3); [Traveline National Dataset](https://www.travelinedata.org.uk/traveline-open-data/traveline-national-dataset/); [gov.uk bank holidays](https://www.gov.uk/bank-holidays.json); [NET service status](https://www.thetram.net/service-status); [NET seasonal timetable](https://support.thetram.net/support/solutions/articles/15000062917-seasonal-timetable-change-30th-november-31st-january).

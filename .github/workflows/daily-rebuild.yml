@@ -1,0 +1,23 @@
+# Rebuilds the static site once a day so the 21 days of timetable files keep rolling
+# forward and timetable changes are picked up within a day.
+# Needs the RENDER_DEPLOY_HOOK secret: the static site's Deploy Hook URL from Render
+# (service Settings), added under GitHub repository Settings > Secrets and variables > Actions.
+name: Daily timetable rebuild
+on:
+  schedule:
+    - cron: '17 3 * * *'  # 03:17 UTC every day, after the last trams
+  workflow_dispatch:
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger a Render deploy
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then
+            echo "::error::RENDER_DEPLOY_HOOK secret is not set"
+            exit 1
+          fi
+          curl -fsS -X POST "$HOOK" > /dev/null
+          echo "Render deploy triggered"

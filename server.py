@@ -1,4 +1,6 @@
-"""NextTram personal-test prototype. Python 3.10+, beautifulsoup4, tzdata."""
+"""NextTram local server: live-scraped departures from bustimes.org. Python 3.10+, beautifulsoup4, tzdata.
+
+The public site is now static (see build.py); this server remains for local use."""
 import csv, io, json, os, re, threading, time, zipfile
 from pathlib import Path
 from datetime import date, datetime, timedelta
@@ -7,50 +9,18 @@ from urllib.request import Request, urlopen
 from urllib.parse import urlencode, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from bs4 import BeautifulSoup
+from build import parse_stops, load_special_days
 ROOT=Path(__file__).resolve().parent
 UK=ZoneInfo('Europe/London')
 NAPTAN='https://naptan.api.dft.gov.uk/v1/access-nodes?atcoAreaCodes=940&dataFormat=csv'
 BUS='https://bustimes.org/stops/'
-# NET's Christmas 2026 arrangements (support.thetram.net seasonal timetable article).
-# The upstream timetable data has no trams on Boxing Day and mixes Sunday and weekday
-# times on 28 Dec, so these dates are served from a Sunday in the same seasonal timetable.
-# None = no trams. Update this table each year.
-SPECIAL_DAYS={'2026-12-25':None,'2026-12-26':'2026-12-27','2026-12-28':'2026-12-27','2027-01-01':'2027-01-03'}
+# Stop parsing and special days are shared with the static build (build.py, special-days.json).
+SPECIAL_DAYS=load_special_days()
 LOCK=threading.Lock(); CACHE={}; LAST=0
 
 def get(url):
     req=Request(url,headers={'User-Agent':'NextTram Nottingham personal prototype/0.1','Accept':'text/html,text/csv,application/zip,*/*'})
     with urlopen(req,timeout=25) as r: return r.read()
-
-COMPASS={'N':'North','S':'South','E':'East','W':'West','NE':'North-east','NW':'North-west','SE':'South-east','SW':'South-west'}
-
-def platform_label(code,indicator,bearing):
-    """Readable fallback label; the page replaces it with 'Towards ...' once departures load."""
-    m=re.search(r'\b(N|S|E|W|NE|NW|SE|SW)\s*-\s*bound\b',indicator,re.I)
-    d=(m.group(1) if m else bearing.strip()).upper()
-    if d in COMPASS:return COMPASS[d]+' bound'
-    m=re.search(r'(\d+)$',code)
-    return f'Platform {m.group(1)}' if m else 'Platform'
-
-def parse_stops(raw):
-    if raw.startswith(b'PK'):
-        with zipfile.ZipFile(io.BytesIO(raw)) as z:
-            raw=z.read(next(n for n in z.namelist() if n.lower().endswith('stops.csv')))
-    groups={}
-    for r in csv.DictReader(io.StringIO(raw.decode('utf-8-sig'))):
-        code=r.get('ATCOCode','').strip()
-        if not re.fullmatch(r'9400ZZNO[A-Z0-9]+',code) or r.get('Status','').lower() in ('del','inactive'): continue
-        if r.get('StopType') and r['StopType']!='PLT': continue
-        try: lat,lon=float(r['Latitude']),float(r['Longitude'])
-        except (KeyError,ValueError,TypeError): continue
-        name=re.sub(r'\s+Tram Stop$','',r.get('CommonName',''),flags=re.I).strip()
-        if not name: continue
-        g=groups.setdefault(name,{'name':name,'lat':0.,'lon':0.,'platforms':[]})
-        g['lat']+=lat;g['lon']+=lon;g['platforms'].append({'id':code,'label':platform_label(code,r.get('Indicator',''),r.get('Bearing',''))})
-    for g in groups.values():
-        n=len(g['platforms']);g['lat']/=n;g['lon']/=n
-    if len(groups)<35: raise ValueError(f'Only {len(groups)} NET stops identified; check NaPTAN CSV format and coverage')
-    return sorted(groups.values(),key=lambda g:g['name'])
 
 def stops():
     with LOCK:
@@ -88,12 +58,11 @@ def departures(code,now=None):
         if cached and time.monotonic()-cached[0]<90:return cached[1]
         day=now.date().isoformat(); notice=None; shift=timedelta(0); when=now
         if day in SPECIAL_DAYS:
-            sub=SPECIAL_DAYS[day]
+            sub,notice=SPECIAL_DAYS[day]
             if sub is None:
-                result={'departures':[],'notice':'No trams run on Christmas Day.','source':'NET published arrangements','fetched_at':now.isoformat()}
+                result={'departures':[],'notice':notice,'source':'NET published arrangements','fetched_at':now.isoformat()}
                 CACHE[code]=(time.monotonic(),result);return result
             when=datetime.combine(date.fromisoformat(sub),now.timetz()); shift=now.date()-when.date()
-            notice='Bank holiday: NET runs a Sunday service today.'
         time.sleep(max(0,2-(time.monotonic()-LAST)))
         query=urlencode({'date':when.date().isoformat(),'time':when.strftime('%H:%M')})
         try:raw=get(BUS+code+'?'+query)

@@ -1,0 +1,9 @@
+{
+  "_about": "NET's published arrangements for days when the timetable data is wrong or needs a note. Each date maps to null (no trams), a date whose times to use instead, or {\"use\": null or a date, \"notice\": text shown in the app}. Source for Christmas 2026: support.thetram.net seasonal timetable article. Check and update every year.",
+  "days": {
+    "2026-12-25": {"use": null, "notice": "No trams run on Christmas Day."},
+    "2026-12-26": {"use": "2026-12-27", "notice": "Bank holiday: NET runs a Sunday service today."},
+    "2026-12-28": {"use": "2026-12-27", "notice": "Bank holiday: NET runs a Sunday service today."},
+    "2027-01-01": {"use": "2027-01-03", "notice": "Bank holiday: NET runs a Sunday service today."}
+  }
+}

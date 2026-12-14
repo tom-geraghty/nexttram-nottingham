@@ -4,3 +4,4 @@ __pycache__/
 .env
 stops.csv
 .DS_Store
+public/

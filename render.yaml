@@ -1,8 +1,26 @@
+# Static site: build.py downloads NaPTAN and TNDS and writes public/.
+# TNDS_USER and TNDS_PASS are set in the Render dashboard, never in this file.
 services:
   - type: web
-    name: nexttram-nottingham
-    runtime: python
-    plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: python server.py
-    healthCheckPath: /healthz
+    name: nexttram-static
+    runtime: static
+    buildCommand: pip install -r requirements.txt && python build.py
+    staticPublishPath: public
+    envVars:
+      - key: TNDS_USER
+        sync: false
+      - key: TNDS_PASS
+        sync: false
+    headers:
+      - path: /data/*
+        name: Cache-Control
+        value: no-cache
+      - path: /sw.js
+        name: Cache-Control
+        value: no-cache
+      - path: /
+        name: Cache-Control
+        value: public, max-age=300
+      - path: /index.html
+        name: Cache-Control
+        value: public, max-age=300

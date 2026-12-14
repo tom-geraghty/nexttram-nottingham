@@ -1,34 +1,68 @@
-# NextTram Nottingham · prototype 0.2 · Render
+# NextTram Nottingham
 
-Open `index.html` directly from disk to see a fictional Beeston demo with sample times; it is not usable for real travel. Served by `server.py`, the page has no demo: it loads real stops and scheduled departures. For the timetable-connected prototype:
+Find nearby Nottingham tram stops, see the next scheduled trams, and how long you have to walk there. A static site: the timetable is turned into small JSON files at build time, and the page works out the next trams itself from the phone's clock. Nothing about your location or the stops you look at leaves your phone.
+
+> **Status (14 Dec 2026): the static build is written and tested with made-up timetable data, but has not yet been run on NET's real TNDS files.** Until it has (see "Checking it against reality" below), the live site is still the older Python web service (`server.py`, on the `main` branch).
+
+## How it works
+
+`build.py` (Python 3.10+, standard library only) runs on every deploy and writes `public/`:
+
+- **Stops:** downloads NaPTAN's area 940 CSV, keeps active NET platforms (`9400ZZNO…`), groups them by stop name, and writes `data/stops.json`. Each platform gets a fallback label from its direction of travel ("North-east bound") or platform number; the page replaces it with "Towards X or Y" from the next departures.
+- **Timetable:** reads NET's TransXChange files from the Traveline National Dataset (TNDS) and works out the departure time at every NET platform for each journey, with its destination and the days it runs (days of the week, bank holidays, special days of operation and non-operation, and the service's date range). Bank holiday dates come from gov.uk.
+- **Day files:** one `data/departures/YYYY-MM-DD.json` for yesterday and each of the next 21 days, with times per platform and destinations as indices. A journey that runs past midnight belongs to the day it started, written as 24:xx. `data/meta.json` records when it was built, the TNDS file date and the dates covered.
+- **Special days:** `special-days.json` holds NET's published arrangements where the data is wrong or needs a note (for Christmas 2026: no trams on 25 Dec; Sunday service on 26 Dec, 28 Dec and 1 Jan, using a nearby Sunday's times). Each date maps to `null` (no trams), a date whose times to use, or `{"use": ..., "notice": ...}`. **Check it against NET's announcements every year.**
+- **Checks:** the build fails, leaving the previous deploy live, if there are fewer than 35 stops or 90 platforms; if any platform has a gap of more than 15 minutes between 07:00 and 21:00 on a Monday to Saturday; if a no-trams day has departures; or if a destination isn't in `KNOWN_DESTINATIONS` in `build.py`.
+
+The page (`index.html`) loads `data/stops.json`, today's day file, yesterday's (for trams after midnight) and, after 21:00, tomorrow's. If today isn't covered it says "Timetable data ends on DATE. Check NET." instead of showing times. `sw.js` caches the page and each day file it fetches, serves from the cache first and updates in the background, and prefetches the next two days, so after one visit the site opens instantly and works with no signal. Opening `index.html` directly from disk shows a fictional Beeston demo.
+
+Walking time is straight-line distance with a 25% route allowance, plus 30% on the time, at the chosen pace, with a two-minute buffer.
+
+## Build locally
 
 ```sh
-python -m venv .venv
-source .venv/bin/activate # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-python server.py
+python -m unittest discover -s tests        # parser and checks, on synthetic data
+TNDS_FILE=path/to/EM.zip python build.py    # or a folder of TransXChange XML files
+cd public && python -m http.server 8000     # then open http://localhost:8000
 ```
 
-Open http://localhost:8765. The server downloads NaPTAN's area 940 CSV, filters Nottingham NET platform codes (skipping platforms NaPTAN marks inactive or deleted), groups platforms, and serves scheduled departures by requesting the date/time-specific public stop page at bustimes.org. If needed, download the NaPTAN CSV from https://naptan.dft.gov.uk/ and place it as `stops.csv` beside server.py. Location stays in the browser; only selected public platform IDs reach the local server. The server binds localhost by default, or 0.0.0.0 when Render supplies PORT. For iPhone use, deploy behind HTTPS (Render provides this). No GPS location is required when selecting a stop manually.
+`TNDS_MATCH=regex` limits which files in the zip are read (by file name), to speed up builds once NET's file names are known. Put a NaPTAN CSV at `stops.csv` to skip downloading it.
 
-Each platform is headed with where its trams are going, taken from its next departures (for example "Towards Phoenix Park or Hucknall"). Until departures load, or if none are returned, it shows a label derived from NaPTAN instead: the direction of travel ("North-east bound") where NaPTAN gives one, otherwise the platform number.
+## Hosting on Render
 
-## Deploy to Render
+`render.yaml` describes a static site (`nexttram-static`): build `pip install -r requirements.txt && python build.py`, publish `public`, with `data/*` and `sw.js` revalidated on every visit and the page cached for five minutes. On Render, the build downloads TNDS by FTP from `ftp.tnds.basemap.co.uk` (folder `TNDSV2.5`, file `TNDS_REGION`, default `EM.zip` for the East Midlands) using `TNDS_USER` and `TNDS_PASS`. These two are set in the Render dashboard; never commit them.
 
-1. The code lives at the root of the `nexttram-nottingham` GitHub repository. Note that this repository is currently **public**; make it private in GitHub's settings if you do not want the code visible.
-2. In Render, create a Blueprint from the repository. Alternatively create a Python Web Service and configure it manually:
-   - Build: `pip install -r requirements.txt`
-   - Start: `python server.py`
-   - Health check: `/healthz`
-3. The Blueprint defaults to Free compute to avoid an unexpected charge. Free instances sleep when idle, so the first visit afterwards waits for a restart and for the NaPTAN stop list (about 640 KB) to download again; select an always-on paid instance if that matters. No database or API key is needed. Render supplies `PORT` and HTTPS.
-4. Open the generated HTTPS URL, allow location, and verify several departures against the current NET timetable. `GET /healthz` checks process health only, not upstream availability.
+`.github/workflows/daily-rebuild.yml` calls the site's Render deploy hook at 03:17 UTC every day, so the 21 days keep rolling forward and timetable changes are picked up within a day. It needs the hook URL as the `RENDER_DEPLOY_HOOK` repository secret.
 
-This is a personal-test build. Even a private GitHub repository does **not** make a Render web service private: anyone with the URL can use it. Do not advertise the URL or rely on departure data until upstream usage permissions and actual schedules have been verified. A public service should use licensed locally imported timetable data instead of on-demand scraping. No PWA service worker or persistent preferences yet.
+What Tom needs to do:
+
+1. Register for a TNDS account with Traveline.
+2. Create the static site on Render from this repository's `claude/static-site` branch (as a new service, beside the existing web service), and set `TNDS_USER` and `TNDS_PASS` in its environment.
+3. Add the static site's deploy hook URL as the `RENDER_DEPLOY_HOOK` secret in GitHub.
+4. Check the new site on a phone, then remove the old web service in the Render dashboard.
+
+## Checking it against reality
+
+Not yet done; the parser has only been tested on synthetic TransXChange files. Before relying on the static site:
+
+- Confirm which TNDS files hold NET and what its destinations are called; set `KNOWN_DESTINATIONS`, and any arrival-only platforms in `FREQUENCY_EXEMPT`, in `build.py`.
+- Check whether TNDS's own bank holiday rules already get 26 and 28 Dec right, and record the result here.
+- For Middle Street and Old Market Square, both directions, compare the next 20 departures for a weekday, a Sunday, 26 Dec and 28 Dec against bustimes.org's scheduled times and NET's seasonal timetable (30 Nov 2026 to 31 Jan 2027), and record the result here.
+- Confirm the TNDS licence and attribution wording, and add it to the page footer.
 
 ## Limitations
-- Network integration was tested against live NaPTAN and bustimes.org data on 14 Dec 2026: 50 stops and 97 active platforms were found, and departures parsed correctly at Middle Street and Old Market Square. Both are third-party sources whose format can change without notice, so the parsers may need adjusting later. Never treats sample times as actual schedules. Source errors are shown in the app. If the stop list cannot be loaded the page says so, and Refresh tries again.
-- Timetable data comes from bustimes.org, which uses the Traveline National Dataset (its NET data was dated 11 Dec 2026). Checked on 14 Dec 2026 against NET's seasonal timetable (30 Nov 2026–31 Jan 2027): normal days match (every 10 minutes from each terminus 7am–9pm Mon–Sat, 15 minutes on Sunday evenings), and Christmas Day correctly has no trams. Two bank holidays are wrong in the data: Boxing Day (26 Dec) has no departures, and Monday 28 Dec mixes Sunday and weekday times, although NET runs a Sunday service on both. The server corrects this with NET's published Christmas arrangements, held in `SPECIAL_DAYS` in `server.py`: no trams on Christmas Day, and on 26 Dec, 28 Dec and 1 Jan it serves the times of a nearby Sunday, with a note in the app. That table only covers Christmas 2026 and must be updated each year. Cancellations are not included. Confirm against NET before travel. No real-time tracking. Midnight is handled heuristically from sequential scheduled clock times; DST transitions have not been validated.
-- Platform grouping by common name, straight-line walking estimates with a 25% route uplift plus 30% added to the walking time (so 1.625 × straight-line distance at the chosen pace), two-minute buffer. Not routed walking distances. Demo includes two verified approximate stop locations, not the entire network.
-- Personal test only: requests are serialized, spaced by two seconds and cached for 90 seconds, so the first load of three nearby stops (six platforms) takes around 10 seconds to fill in. Failed requests are not cached and are retried on the next refresh. Before public deployment, check upstream usage terms and ideally replace scraping with licensed Traveline TNDS data imported locally, including date-specific exceptions.
 
-Sources: https://naptan.api.dft.gov.uk/swagger/index.html (NaPTAN, OGL v3); https://bustimes.org/data (data sources); https://www.travelinedata.org.uk/traveline-open-data/traveline-national-dataset; https://www.thetram.net/service-status; https://support.thetram.net/support/solutions/articles/15000062917-seasonal-timetable-change-30th-november-31st-january.
+- Published timetable only: no live running, cancellations or disruption. Check NET's service status.
+- Bank holidays and special days depend on TNDS being right, plus `special-days.json` where it isn't.
+- Straight-line walking estimates, not routed distances. Platforms are grouped by stop name.
+- The site is public to anyone with the URL.
+
+### Previous checks (14 Dec 2026, on bustimes.org data used by `server.py`)
+
+bustimes.org's NET data (from TNDS, dated 11 Dec 2026) matched NET's seasonal timetable on normal days (every 10 minutes from each terminus 7am–9pm Mon–Sat, 15 minutes on Sunday evenings), and had no trams on Christmas Day, as NET says. It was wrong on two bank holidays: no departures on Boxing Day (26 Dec), and a mix of Sunday and weekday times on Monday 28 Dec, although NET runs a Sunday service on both.
+
+## The old web service
+
+`server.py` is the earlier version (scraping bustimes.org's stop pages for departures), kept until the static site replaces it. It shares the stop parsing and special days with `build.py`, but it only works with the page on the `main` branch: the page on this branch reads static files the server doesn't serve. Once the static site is live, `server.py` and `requirements.txt`'s `beautifulsoup4` can be removed.
+
+Sources: [NaPTAN](https://naptan.api.dft.gov.uk/swagger/index.html) (Open Government Licence v3); [Traveline National Dataset](https://www.travelinedata.org.uk/traveline-open-data/traveline-national-dataset/); [gov.uk bank holidays](https://www.gov.uk/bank-holidays.json); [NET service status](https://www.thetram.net/service-status); [NET seasonal timetable](https://support.thetram.net/support/solutions/articles/15000062917-seasonal-timetable-change-30th-november-31st-january).

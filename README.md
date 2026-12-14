@@ -1,6 +1,6 @@
 # NextTram Nottingham · prototype 0.2 · Render
 
-Open `index.html` directly to try the fictional Beeston demo. It is not usable for real travel. For the timetable-connected prototype:
+Open `index.html` directly from disk to see a fictional Beeston demo with sample times; it is not usable for real travel. Served by `server.py`, the page has no demo: it loads real stops and scheduled departures. For the timetable-connected prototype:
 
 ```sh
 python -m venv .venv
@@ -26,8 +26,8 @@ Each platform is headed with where its trams are going, taken from its next depa
 This is a personal-test build. Even a private GitHub repository does **not** make a Render web service private: anyone with the URL can use it. Do not advertise the URL or rely on departure data until upstream usage permissions and actual schedules have been verified. A public service should use licensed locally imported timetable data instead of on-demand scraping. No PWA service worker or persistent preferences yet.
 
 ## Limitations
-- Network integration was tested against live NaPTAN and bustimes.org data on 14 Dec 2026: 50 stops and 97 active platforms were found, and departures parsed correctly at Middle Street and Old Market Square. Both are third-party sources whose format can change without notice, so the parsers may need adjusting later. Never treats sample times as actual schedules. Source errors are shown in the app. If stop download fails the UI remains in labeled demo mode.
-- Timetable source may not reflect the seasonal amendments (30 Nov 2026–31 Jan 2027), cancellations or special days. Confirm against NET before travel. No real-time tracking. Midnight is handled heuristically from sequential scheduled clock times; DST transitions have not been validated.
+- Network integration was tested against live NaPTAN and bustimes.org data on 14 Dec 2026: 50 stops and 97 active platforms were found, and departures parsed correctly at Middle Street and Old Market Square. Both are third-party sources whose format can change without notice, so the parsers may need adjusting later. Never treats sample times as actual schedules. Source errors are shown in the app. If the stop list cannot be loaded the page says so, and Refresh tries again.
+- Timetable data comes from bustimes.org, which uses the Traveline National Dataset (its NET data was dated 11 Dec 2026). Checked on 14 Dec 2026 against NET's seasonal timetable (30 Nov 2026–31 Jan 2027): normal days match (every 10 minutes from each terminus 7am–9pm Mon–Sat, 15 minutes on Sunday evenings), and Christmas Day correctly has no trams. Two bank holidays are wrong in the data: Boxing Day (26 Dec) has no departures although NET runs a Sunday service, and Monday 28 Dec mixes Sunday and weekday times although NET runs a Sunday service. Cancellations are not included. Confirm against NET before travel. No real-time tracking. Midnight is handled heuristically from sequential scheduled clock times; DST transitions have not been validated.
 - Platform grouping by common name, straight-line walking estimates with a 25% route uplift plus 30% added to the walking time (so 1.625 × straight-line distance at the chosen pace), two-minute buffer. Not routed walking distances. Demo includes two verified approximate stop locations, not the entire network.
 - Personal test only: requests are serialized, spaced by two seconds and cached for 90 seconds, so the first load of three nearby stops (six platforms) takes around 10 seconds to fill in. Failed requests are not cached and are retried on the next refresh. Before public deployment, check upstream usage terms and ideally replace scraping with licensed Traveline TNDS data imported locally, including date-specific exceptions.
 
